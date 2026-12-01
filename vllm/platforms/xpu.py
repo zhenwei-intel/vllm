@@ -42,6 +42,25 @@ register_backend(
 )
 
 
+# Freed memory is reported with a delay after empty_cache() returns, so
+# get_memory_info() waits out the remainder of this window instead of every
+# empty_cache() call sleeping.
+_EMPTY_CACHE_SETTLE_S = 0.1
+_last_empty_cache_time = 0.0
+
+
+def _wrap_empty_cache(empty_cache):
+    def empty_cache_and_record() -> None:
+        global _last_empty_cache_time
+        empty_cache()
+        _last_empty_cache_time = time.monotonic()
+
+    return empty_cache_and_record
+
+
+torch.accelerator.empty_cache = _wrap_empty_cache(torch.accelerator.empty_cache)
+
+
 def get_mem_info_wrapper(
     device: int | str | torch.device | None = None,
 ) -> tuple[int, int]:
@@ -105,6 +124,10 @@ def get_mem_info_wrapper(
             f"device must be int, str, torch.device, or None, got {type(device)}"
         )
 
+    remaining = _EMPTY_CACHE_SETTLE_S - (time.monotonic() - _last_empty_cache_time)
+    if remaining > 0:
+        time.sleep(remaining)
+
     # Call the underlying C++ implementation
     free, total = torch.ops._C_cache_ops.getMemoryInfo(device)
 
@@ -112,18 +135,6 @@ def get_mem_info_wrapper(
 
 
 torch.accelerator.get_memory_info = get_mem_info_wrapper
-
-
-def _wrap_empty_cache(empty_cache):
-    def empty_cache_and_wait() -> None:
-        empty_cache()
-        # Freed memory is reported with a delay after empty_cache() returns.
-        time.sleep(0.1)
-
-    return empty_cache_and_wait
-
-
-torch.accelerator.empty_cache = _wrap_empty_cache(torch.accelerator.empty_cache)
 
 
 class XPUPlatform(Platform):
